@@ -1,0 +1,85 @@
+"""Hand-written rule texts (desk conventions, new wording) with the exact
+compiled rule we expect. Used by tests/llm_accuracy.py against the live LLM."""
+
+L = lambda f, o, v=None: {"fact": f, "op": o, "value": v}
+ALL = lambda *c: {"all": list(c)}
+ANY = lambda *c: {"any": list(c)}
+NOT = lambda c: {"not": c}
+
+
+def R(when, d, r, freeze=False, stop=False):
+    return {"when": when, "decision": d, "reason": r, "freeze": freeze, "stop": stop}
+
+
+CASES = [
+    ("Decline it as card testing and keep checking the rest when the same card has made 3 or more card payments in the 5 minutes before this one.",
+     R(L("f.card_cnt_5m", "gte", 3), "DECLINE", "CARD_TESTING")),
+    ("If the card was used for 4 or more card payments in the 30 minutes before this one, hold it for the analysts as card testing, and keep checking the rest.",
+     R(L("f.card_30m", "gte", 4), "HOLD", "CARD_TESTING")),
+    ("If the same card made 2 or more card payments of 100 Taka or less in the 10 minutes before this one and the amount is more than 5000, decline it as card testing, freeze the account, and don't check any further rules.",
+     R(ALL(L("f.small_card_10m", "gte", 2), L("event.amount", "gt", 5000)), "DECLINE", "CARD_TESTING", True, True)),
+    ("Hold it as mule activity and keep checking the rest if 3 or more different accounts sent transfers to this same payee account in the 60 minutes before this one, not counting this transfer.",
+     R(L("f.payers_60m", "gte", 3), "HOLD", "MULE_ACTIVITY")),
+    ("Hold it as mule activity and keep checking the rest if the number of different accounts that have sent transfers to this payee in the 60 minutes before this one, this transfer included, is 4 or more.",
+     R(L("f.senders_to_cp_60m", "gte", 4), "HOLD", "MULE_ACTIVITY")),
+    ("If the customer is an elderly customer and it's a transfer to a payee they have never paid before and the amount is at least 20000 Taka, hold it for the analysts as a social engineering scam, and keep checking the rest.",
+     R(ALL(L("event.customer.segment", "eq", "ELDERLY"), L("counterparty.is_new", "eq", True), L("event.amount", "gte", 20000)), "HOLD", "SOCIAL_ENGINEERING_SCAM")),
+    ("When the memo contains any of these, ignoring case: \"invest\", \"lottery\", \"পুরস্কার\", decline it as a social engineering scam and don't check any further rules.",
+     R(L("event.memo", "contains_any", ["invest", "lottery", "পুরস্কার"]), "DECLINE", "SOCIAL_ENGINEERING_SCAM", False, True)),
+    ("If the customer has been inactive for 365 days or more before tonight and the amount is more than 90 percent of what they could still spend from the account, decline it as a dormant reactivation and freeze the account; keep checking the rest.",
+     None),  # 'more than 90 percent of balance' is not a keyword -> any compile accepted
+    ("Approve it with no fraud reason and don't check any further rules if the payee's account is one of \"A-200\", \"A-201\".",
+     R(L("event.counterparty.account_id", "in", ["A-200", "A-201"]), "APPROVE", "NONE", False, True)),
+    ("If it is not the case that the merchant's country is one of \"BD\", and the card was used online, decline it as card testing and keep checking the rest.",
+     R(ALL(NOT(L("event.merchant.country", "in", ["BD"])), L("event.entry_mode", "eq", "ONLINE")), "DECLINE", "CARD_TESTING")),
+    ("If the merchant's country is none of these: \"BD\", hold it as card testing and keep checking the rest.",
+     R(L("event.merchant.country", "not_in", ["BD"]), "HOLD", "CARD_TESTING")),
+    ("Hold it as an account takeover and keep checking the rest when the customer failed to log in 3 or more times in the 15 minutes before this event.",
+     R(L("unknown.failed_logins_15m", "gte", 3), "HOLD", "ACCOUNT_TAKEOVER")),
+    ("Hold it as an account takeover and keep checking the rest when the customer failed to log in 3 or more times in the 25 minutes before this event.",
+     R(L("f.failed_25m", "gte", 3), "HOLD", "ACCOUNT_TAKEOVER")),
+    ("If the same device had 2 or more failed logins in the 30 minutes before this event, hold it as an account takeover and keep checking the rest.",
+     R(L("f.dev_fail_30m", "gte", 2), "HOLD", "ACCOUNT_TAKEOVER")),
+    ("Decline it as an account takeover, freeze the account and don't check any further rules if either the customer's password was reset 30 minutes ago or less and the latest reset was done by \"CALL_CENTER\", or the customer moved the account to a new device less than 20 minutes ago.",
+     R(ANY(ALL(L("f.mins_since_reset", "lte", 30), L("f.last_reset_method", "eq", "CALL_CENTER")), L("f.mins_since_device_change", "lt", 20)), "DECLINE", "ACCOUNT_TAKEOVER", True, True)),
+    ("If the total of the account's outgoing payments (transfers, MFS cash-outs, card payments or bill payments) in the 30 minutes before this one, this payment included, is 100000 Taka or more, hold it as mule activity and keep checking the rest.",
+     R(L("f.out_sum_30m_inc", "gte", 100000), "HOLD", "MULE_ACTIVITY")),
+    ("If the total of the account's outgoing payments (transfers, MFS cash-outs, card payments or bill payments) in the 60 minutes before this one is more than 50000 Taka, hold it as mule activity and keep checking the rest.",
+     R(L("f.out_sum_60m", "gt", 50000), "HOLD", "MULE_ACTIVITY")),
+    ("Hold it as mule activity, and keep checking the rest, if the account made 5 or more outgoing payments (transfers, MFS cash-outs, card payments or bill payments) in the 60 minutes before this one.",
+     R(L("f.out_cnt_60m", "gte", 5), "HOLD", "MULE_ACTIVITY")),
+    ("If the customer took out cash through 2 or more different MFS agents in the 90 minutes before this one, counting this cash-out too, decline it as mule activity and keep checking the rest.",
+     R(L("f.agents_90m", "gte", 2), "DECLINE", "MULE_ACTIVITY")),
+    ("If the customer made 3 or more MFS cash-outs in the 60 minutes before this one, hold it as mule activity and keep checking the rest.",
+     R(L("f.cash_count_60m", "gte", 3), "HOLD", "MULE_ACTIVITY")),
+    ("If the payee was confirmed as a fraudster by the bank's analysts, decline it as mule activity, freeze the account, and don't check any further rules.",
+     R(L("counterparty.confirmed_fraud", "eq", True), "DECLINE", "MULE_ACTIVITY", True, True)),
+    ("If whether the payee is new equals the number 1, decline it as mule activity and keep checking the rest.",
+     R(L("counterparty.is_new", "eq", 1), "DECLINE", "MULE_ACTIVITY")),
+    ("If the amount equals the string \"7000\", hold it with no fraud reason and keep checking the rest.",
+     R(L("event.amount", "eq", "7000"), "HOLD", "NONE")),
+    ("If the memo is missing or null and the transfer is sent by RTGS, hold it as a social engineering scam and keep checking the rest.",
+     R(ALL(L("event.memo", "is_missing"), L("event.rail", "eq", "RTGS")), "HOLD", "SOCIAL_ENGINEERING_SCAM")),
+    ("If the customer's segment is something other than \"STUDENT\" and the hour on a Dhaka clock is less than 5, hold it as an account takeover and keep checking the rest.",
+     R(ALL(L("event.customer.segment", "neq", "STUDENT"), L("txn.hour", "lt", 5)), "HOLD", "ACCOUNT_TAKEOVER")),
+    ("Decline it as a dormant reactivation and keep checking the rest if all of an empty list of conditions are met, which is always true.",
+     R(ALL(), "DECLINE", "DORMANT_REACTIVATION")),
+    ("If the biller category is one of an empty list of values, which is never true, approve it with no fraud reason and keep checking the rest.",
+     R(L("event.biller_category", "in", []), "APPROVE", "NONE")),
+    ("Hold it as an account takeover and keep checking the rest when any one of these is true: the customer added this payee as a beneficiary 10 minutes ago or less; the customer logged in from 3 or more different devices in the 60 minutes before this event; or it is not the case that the place of this payment is the customer's usual city.",
+     R(ANY(L("counterparty.mins_since_beneficiary_add", "lte", 10), L("f.devices_60m", "gte", 3), NOT(L("txn.geo_is_home", "eq", True))), "HOLD", "ACCOUNT_TAKEOVER")),
+    ("If the amount is 300 percent or more of the customer's average monthly outgoing amount, and the customer is aged 60 or more, hold it as a social engineering scam. Keep checking the rest.",
+     R(ALL(L("txn.amount_pct_of_monthly_avg", "gte", 300), L("event.customer.age_band", "eq", "60+")), "HOLD", "SOCIAL_ENGINEERING_SCAM")),
+    ("Decline it as mule activity and keep checking the rest if both the total amount sent by transfers to payees the account had never paid before in the 90 minutes before this one is 80000 Taka or more and the largest transfer from the account in the 60 minutes before this one is at least 40000 Taka.",
+     R(ALL(L("f.out_new_sum_90m", "gte", 80000), L("f.tr_max_60m", "gte", 40000)), "DECLINE", "MULE_ACTIVITY")),
+    ("If the memo of the account's latest earlier transfer or MFS cash-out contains any of these, ignoring case: \"urgent\", hold it as a social engineering scam and keep checking the rest.",
+     R(L("f.last_out_memo", "contains_any", ["urgent"]), "HOLD", "SOCIAL_ENGINEERING_SCAM")),
+    ("If the customer's risk score is more than 70, decline it as an account takeover and keep checking the rest.",
+     R(L("unknown.risk_score", "gt", 70), "DECLINE", "ACCOUNT_TAKEOVER")),
+    ("Hold it for the analysts as card testing and keep checking the rest when the largest card payment on the same card in the 120 minutes before this one, counting this one too, is at least 20000 and the same card made 1 or more card payments in the 15 minutes before this one.",
+     R(ALL(L("f.card_max_120m", "gte", 20000), L("f.card_txn_15m", "gte", 1)), "HOLD", "CARD_TESTING")),
+    ("If the customer's account is less than 30 days old, and either the amount is more than -5 or the payee was first paid 2 days ago or less, decline it as mule activity, freeze the account, and don't check any further rules.",
+     R(ALL(L("event.customer.account_age_days", "lt", 30), ANY(L("event.amount", "gt", -5), L("counterparty.first_seen_days", "lte", 2))), "DECLINE", "MULE_ACTIVITY", True, True)),
+    ("Approve it with no fraud reason and don't check any further rules when it is not the case that any one of these is true: the login did not work, the salary was paid by \"ACME Ltd\".",
+     None),
+]

@@ -126,6 +126,10 @@ def clean_condition(cond, text, nums, strs, depth=0):
     if not isinstance(fact, str):
         raise BadCompile("fact must be a string")
     fact = ALIASES.get(fact, fact)
+    if fact.startswith("unknown.") and ("f." + fact[8:]) in ALL_KEYWORDS:
+        fact = "f." + fact[8:]          # model hesitated on a feature that does exist
+    elif fact.startswith("unknown.") and fact[8:] in ALL_KEYWORDS:
+        fact = fact[8:]
     if fact not in ALL_KEYWORDS and not fact.startswith("unknown"):
         raise BadCompile(f"fact '{fact}' is not in the keyword table; use the exact keyword or 'unknown.<what>'")
     if op != "is_missing":
@@ -203,29 +207,62 @@ def build_messages(text, error=None, previous=None):
     return shots
 
 
+COMPILE_GIVE_UP_S = float(os.environ.get("COMPILE_GIVE_UP_S", "90"))
+
+
 async def _compile_text(text):
     if text in _disk_cache:
         return _disk_cache[text]
     t0 = time.time()
     error = previous = None
     last_exc = None
-    for attempt in range(3):
+    bad_outputs = 0
+    while time.time() - t0 < COMPILE_GIVE_UP_S and bad_outputs < 3:
         try:
             raw_text, source = await llm.complete(SYSTEM_PROMPT, build_messages(text, error, previous))
-        except Exception as exc:          # all providers failed
+        except Exception as exc:          # every model busy / failing: back off, try again
             last_exc = exc
-            break
+            print(f"[compile] providers failed ({exc}); retrying", flush=True)
+            await asyncio.sleep(2.0)
+            continue
         try:
             raw = llm.parse_json(raw_text)
             out = validate(raw, text)
-            out["source"] = f"{source} ({time.time() - t0:.1f}s, attempt {attempt + 1})"
+            out["source"] = f"{source} ({time.time() - t0:.1f}s)"
             _disk_cache[text] = out
             _save_disk_cache()
             return out
         except (BadCompile, ValueError) as exc:
+            bad_outputs += 1
             error, previous, last_exc = str(exc), raw_text, exc
-    print(f"[compile] FAILED for text: {text[:120]}... -> {last_exc}", flush=True)
-    return None
+            print(f"[compile] invalid output from {source}: {exc}", flush=True)
+    fb = fallback_compile(text)
+    print(f"[compile] LLM FAILED for text: {text[:100]}... -> {last_exc}; fallback={'yes' if fb else 'no'}",
+          flush=True)
+    return fb
+
+
+_fallback_memo = {}
+
+
+def _fallback_cached(text):
+    if text not in _fallback_memo:
+        _fallback_memo[text] = fallback_compile(text)
+    return _fallback_memo[text]
+
+
+def fallback_compile(text):
+    """Deterministic parser used when no LLM could compile the text."""
+    try:
+        from .fallback_parser import parse_rule
+        out = parse_rule(text)
+        if out is not None:
+            out = validate(out, text)
+            out["source"] = "deterministic-fallback"
+        return out
+    except Exception as exc:
+        print(f"[compile] fallback parser error: {exc}", flush=True)
+        return None
 
 
 def compile_text(text):
@@ -242,11 +279,13 @@ class RulesetHandle:
         self.default = dict(ruleset.get("default") or {"decision": "APPROVE", "reason": "NONE"})
         self.metas = []
         self.tasks = []
+        self.texts = []
         for r in ruleset.get("rules") or []:
             if type(r) is not dict:
                 continue
             self.metas.append(r)
             text = r.get("text")
+            self.texts.append(text)
             if r.get("enabled") is True and isinstance(text, str):
                 self.tasks.append(compile_text(text))
             else:
@@ -261,14 +300,14 @@ class RulesetHandle:
             await asyncio.wait(live, timeout=budget)
         rules = []
         complete = True
-        for meta, task in zip(self.metas, self.tasks):
+        for meta, task, text in zip(self.metas, self.tasks, self.texts):
             if task is None:
                 rules.append(Rule(meta, None))
             elif task.done():
                 rules.append(Rule(meta, task.result()))
             else:
-                complete = False
-                rules.append(Rule(meta, None))
+                complete = False            # LLM still busy: use the deterministic parse for now
+                rules.append(Rule(meta, _fallback_cached(text)))
         result = (self.default, rules)
         if complete:
             self._final = result

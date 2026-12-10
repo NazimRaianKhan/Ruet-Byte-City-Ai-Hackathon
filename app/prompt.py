@@ -40,6 +40,9 @@ HOW THE DESK SPEAKS (always true)
   "it's a transfer to a payee they have never paid before" is just {"fact":"counterparty.is_new","op":"eq","value":true}.
   But "it is a card payment" said as its own condition -> {"fact":"event.type","op":"eq","value":"CARD_TXN"}.
 - "a payee they have paid before" -> counterparty.is_new eq false. "it is not the case that the payee is new" -> {"not": {counterparty.is_new eq true}}.
+- "it is not the case that" covers exactly what immediately follows it: one condition, or one explicitly announced group
+  ("both ... and ...", "either ... or ...", "all of these: ...", "any one of these: ..."). In "If it is not the case that A, and B" the
+  "and B" continues the OUTER list: all[not(A), B].
 - Keep the nesting exactly as spoken. "If A, and B, and on top of both of those either C or D" -> all[A, B, any[C, D]].
 
 KEYWORDS (use these exact names; the text never says them, it describes their meaning)
