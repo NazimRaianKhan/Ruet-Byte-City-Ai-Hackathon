@@ -246,6 +246,7 @@ docker run -p 7860:7860 --env-file .env night-watch
 ```bash
 pip install pytest
 python -m pytest tests -q                                   # engine tests (no network)
+python tests/smoke_test.py https://error404-night-watch.onrender.com   # 13-step checklist on a live URL
 python tests/replay.py problem_set/Night_Watch_Night_0.json  # replay the practice night (service running)
 python -m tests.llm_accuracy                                 # rule-translation accuracy (needs API keys)
 python tests/fallback_accuracy.py                            # deterministic parser accuracy (no network)
@@ -255,6 +256,10 @@ python tests/fallback_accuracy.py                            # deterministic par
   duplicates while pending, stale seqs, a 30-request rush on one account, hold capacity per hour,
   freezes, FRAUD/LEGIT verdicts, INTERNAL transfers, multiple matches, defaults, operator edge cases
   and 44 facts/features checked against hand-computed values.
+* `tests/smoke_test.py` — plays one short night against any running service (live URL or local) and
+  prints a 13-step PASS/FAIL checklist: health, a spoken rule that HOLDs, the default APPROVE, duplicates,
+  payload mismatch, out-of-order delivery, an analyst FRAUD verdict releasing a hold, a lost event and its
+  stale late copy, and three validation errors.
 * `tests/replay.py` — replays a night file in the grader's format (ordered deliveries one by one,
   out-of-order waves concurrently with a stagger) and compares every graded field.
 * `tests/llm_cases.py` — 35 rule texts in the desk's style with new wording and traps (undefined
@@ -262,7 +267,7 @@ python tests/fallback_accuracy.py                            # deterministic par
 
 Results at submission: Night 0 replay 7/7 deliveries exact (locally, in the Docker image and on the
 live URL); 3 nights in parallel with 30 simultaneous shuffled events each: all answered correctly on the
-live URL, slowest 1.4 s; engine tests all pass; rule compiler 33/35 exact with the Groq models alone (one
+live URL, slowest 1.7 s; smoke test 13/13 on the live URL; engine tests all pass; rule compiler 33/35 exact with the Groq models alone (one
 of the two misses behaves identically); deterministic parser 35/35.
 
 ## 9. Deployment
