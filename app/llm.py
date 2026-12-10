@@ -17,9 +17,11 @@ import httpx
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 GROQ_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 # Groq first (1000 requests/day per model); Gemini free tier is only ~20 requests/day per model.
+# The last three only add spare quota: they are asked only when every model before them is busy.
 DEFAULT_POOL = ("groq:openai/gpt-oss-120b,gemini:gemini-3.5-flash,groq:qwen/qwen3.8-27b,"
                 "gemini:gemini-3-flash-preview,gemini:gemini-3.5-flash-lite,gemini:gemini-3.6-flash,"
-                "groq:openai/gpt-oss-20b")
+                "groq:openai/gpt-oss-20b,gemini:gemini-3.8-flash,gemini:gemini-3.7-flash,"
+                "gemini:gemini-3.1-flash-lite")
 POOL_SPEC = os.environ.get("LLM_POOL", DEFAULT_POOL)
 HEDGE_S = float(os.environ.get("LLM_HEDGE_S", "4"))
 REQUEST_TIMEOUT_S = float(os.environ.get("LLM_TIMEOUT_S", "25"))

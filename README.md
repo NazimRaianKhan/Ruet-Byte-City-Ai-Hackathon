@@ -158,7 +158,8 @@ The compiler (`app/compiler.py`) works in layers:
    fact is used.
 4. **Free-tier model pool with fail-over.** Calls are spread over several free models, each with its
    own quota: Groq `gpt-oss-120b` first (1,000 requests/day), then Gemini Flash models and the other
-   Groq models. Rate-limited (429) or overloaded (503) models rest (one hour when a daily quota is used
+   Groq models; three newer Gemini Flash models come last as spare quota, asked only when every model
+   before them is busy. Rate-limited (429) or overloaded (503) models rest (one hour when a daily quota is used
    up), capacity is reserved per model so parallel calls go to different models, and a slow model is
    hedged by starting another one in parallel.
 5. **Deterministic fallback parser** (`app/fallback_parser.py`). A rule parser written by hand for the
@@ -202,7 +203,7 @@ The compiler (`app/compiler.py`) works in layers:
 
 | Topic | Decision |
 |-------|----------|
-| Several rules match | Organisers' clarification: the strictest decision wins (`DECLINE > HOLD > APPROVE`), and `reason_codes` come only from the matched rules whose decision is the winning one, in evaluation order. Our own assumption on top: a reason repeated by two such rules is listed once, and `NONE` is dropped unless it is the only one. `matched_rules` still lists every matched rule. If no rule matches, the ruleset `default` is used. |
+| Several rules match | Organisers' clarification: the strictest decision wins (`DECLINE > HOLD > APPROVE`), and `reason_codes` come only from the matched rules whose decision is the winning one, in evaluation order, and `NONE` is left out when there are other reasons. Our own assumption on top: a reason repeated by two such rules is listed once. `matched_rules` still lists every matched rule. If no rule matches, the ruleset `default` is used. |
 | Duplicate detection | Organisers' clarification: a duplicate has the same `session_id`, `seq` and payload, except that `received_at` may differ. Payloads are therefore compared without `received_at`. |
 | Gap timeout | Measured from the arrival of the earliest held event; all missing `seq`s below the lowest held event are given up together, so held requests never come near the 8 s limit. |
 | `received_at` earlier than `ts` | Rejected as `INVALID_FIELD` (the statement says it is never earlier). |
@@ -310,7 +311,7 @@ It must run **one** worker process, because every night's state is kept in memor
 
 * **At runtime (part of the solution):** Groq API (`openai/gpt-oss-120b`, `qwen/qwen3.8-27b`,
   `openai/gpt-oss-20b`) and Google Gemini API (Gemini 3.5 Flash, 3 Flash preview, 3.5 Flash-Lite,
-  3.6 Flash), free tiers, translate the condition part of the English rules into the exact rule language. Their output is validated against
+  3.6 Flash, and as spare quota 3.8 Flash, 3.7 Flash, 3.1 Flash-Lite), free tiers, translate the condition part of the English rules into the exact rule language. Their output is validated against
   the keyword table and the rule text, and a deterministic parser is used as a fallback.
 * **AI coding assistant (development):** Claude Code (Anthropic) was used as a coding assistant for
   reading the specification, writing code, tests and documentation. Every team member reviewed the

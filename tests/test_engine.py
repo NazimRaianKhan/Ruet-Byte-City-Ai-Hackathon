@@ -257,10 +257,12 @@ def test_multiple_matches_strictest_wins_and_reasons():
         rule("R-1", OUT("DECLINE", "CARD_TESTING", when=LEAF("event.amount", "gt", 10)), priority=50),
         rule("R-2", OUT("HOLD", "MULE_ACTIVITY", when=LEAF("event.amount", "gt", 10)), priority=10),
         rule("R-3", OUT("DECLINE", "ACCOUNT_TAKEOVER", when=LEAF("event.amount", "gt", 10)), priority=20),
+        rule("R-4", OUT("DECLINE", "NONE", when=LEAF("event.amount", "gt", 10)), priority=30),
     ]
     sid = new_session(rules)
     s, b = post(transfer(sid, 2, ts(22, 1), 100))
-    assert b["matched_rules"] == ["R-2", "R-3", "R-1"]
+    assert b["matched_rules"] == ["R-2", "R-3", "R-4", "R-1"]
+    # organisers' clarification: NONE is left out when there are other reasons
     assert b["decision"] == "DECLINE" and b["reason_codes"] == ["ACCOUNT_TAKEOVER", "CARD_TESTING"]
 
 
