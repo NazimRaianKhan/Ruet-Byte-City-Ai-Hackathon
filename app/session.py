@@ -14,7 +14,7 @@ from .keywords import (MONEY_IN_TYPES, MONEY_OUT_TYPES, REPORTABLE, SEVERITY)
 from .validation import parse_ts
 
 ACK = {"decision": "ACK", "reason_codes": ["NONE"], "matched_rules": [], "actions": []}
-COMPILE_WAIT_S = 6.3     # max time a money event waits for its ruleset to compile
+COMPILE_WAIT_S = 5.5     # max time a money event waits for its ruleset to compile (8 s limit)
 
 
 def canonical(ev):
@@ -56,7 +56,8 @@ class Session:
         self.next_seq = start_ev["seq"]
         self.done = {}          # seq -> (status, body, canon)
         self.skipped = set()    # seqs given up after the gap timeout
-        self.pending = {}       # seq -> Pending
+        self.pending = {}       # seq -> Pending (stays here while it is being processed)
+        self.inflight = None    # seq being processed right now
         self.pumping = False
         self.timer = None
         self.history = []       # Hist entries, seq order
@@ -74,7 +75,7 @@ class Session:
         if seq in self.done:
             st, body, c = self.done[seq]
             return (st, body) if c == canon else (409, {"error": "PAYLOAD_MISMATCH"})
-        if seq in self.pending:
+        if seq in self.pending:             # waiting, or being processed right now
             p = self.pending[seq]
             if p.canon != canon:
                 return 409, {"error": "PAYLOAD_MISMATCH"}
@@ -89,35 +90,53 @@ class Session:
 
     async def pump(self):
         if self.pumping:
+            self._gap_check()               # busy: a missing seq can still time out meanwhile
             return
         self.pumping = True
         try:
-            loop = asyncio.get_running_loop()
             while True:
-                if self.next_seq in self.pending:
-                    p = self.pending.pop(self.next_seq)
+                while self.next_seq in self.skipped:
+                    self.next_seq += 1
+                p = self.pending.get(self.next_seq)
+                if p is not None:
+                    self.inflight = self.next_seq
                     try:
                         st, body = await self.process(p.ev, p.arrived)
                     except Exception as exc:     # never take the night down
                         st, body = self.safe_fallback(p.ev, exc)
                     self.done[self.next_seq] = (st, body, p.canon)
+                    del self.pending[self.next_seq]
+                    self.inflight = None
                     if not p.future.done():
                         p.future.set_result((st, body))
                     self.next_seq += 1
                     continue
-                if self.pending:
-                    deadline = min(p.arrived for p in self.pending.values()) + self.gap_s
-                    now = loop.time()
-                    if now >= deadline:
-                        lowest = min(self.pending)
-                        for s in range(self.next_seq, lowest):
-                            self.skipped.add(s)
-                        self.next_seq = lowest
-                        continue
-                    self._arm(deadline - now)
+                if self._gap_check():
+                    continue
                 break
         finally:
             self.pumping = False
+
+    def _gap_check(self):
+        """Give up missing seqs once the earliest waiting event has waited gap_timeout_ms.
+        Also runs while an earlier event is still being processed (e.g. waiting for its rules
+        to compile), so the give-up time never depends on our own processing time.
+        Returns True if seqs were given up."""
+        waiting = [s for s in self.pending if s != self.inflight]
+        if not waiting:
+            return False
+        first = self.next_seq + 1 if self.inflight is not None else self.next_seq
+        missing = [s for s in range(first, min(waiting)) if s not in self.skipped]
+        if not missing:
+            return False
+        loop = asyncio.get_running_loop()
+        deadline = min(self.pending[s].arrived for s in waiting) + self.gap_s
+        now = loop.time()
+        if now >= deadline:
+            self.skipped.update(missing)
+            return True
+        self._arm(deadline - now)
+        return False
 
     def _arm(self, delay):
         if self.timer is not None:

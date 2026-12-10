@@ -21,7 +21,7 @@ replaces in the middle of the night.
 | Member | Nazim Raian Khan | AUST |
 | Member | Sadia Sultana | AUST |
 
-**Deployed base URL:**  
+**Deployed base URL:** https://error404-night-watch.onrender.com  
 
 ---
 
@@ -162,7 +162,7 @@ The compiler (`app/compiler.py`) works in layers:
    up), capacity is reserved per model so parallel calls go to different models, and a slow model is
    hedged by starting another one in parallel.
 5. **Deterministic fallback parser** (`app/fallback_parser.py`). A rule parser written by hand for the
-   published conventions. If no model has answered within an event's time budget (6.3 s after it
+   published conventions. If no model has answered within an event's time budget (5.5 s after it
    arrived, well inside the 8 s timeout), that event is decided with the parser's rules; the LLM result
    replaces them as soon as it arrives. The engine never runs without rules.
 6. **Caching and early start.** Every rule text is compiled once and cached, so the same text always
@@ -260,9 +260,10 @@ python tests/fallback_accuracy.py                            # deterministic par
 * `tests/llm_cases.py` — 35 rule texts in the desk's style with new wording and traps (undefined
   windows, near-duplicate features, `not` scope, empty lists, typed values, Bangla text).
 
-Results at submission: Night 0 replay 7/7 deliveries exact (locally and in the Docker image); engine
-tests all pass; rule compiler 33/35 exact with the Groq models alone (one of the two misses behaves
-identically); deterministic parser 35/35.
+Results at submission: Night 0 replay 7/7 deliveries exact (locally, in the Docker image and on the
+live URL); 3 nights in parallel with 30 simultaneous shuffled events each: all answered correctly on the
+live URL, slowest 1.4 s; engine tests all pass; rule compiler 33/35 exact with the Groq models alone (one
+of the two misses behaves identically); deterministic parser 35/35.
 
 ## 9. Deployment
 

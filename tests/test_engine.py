@@ -152,6 +152,37 @@ def test_out_of_order_duplicates_and_stale():
     asyncio.run(run())
 
 
+def test_slow_event_duplicate_and_gap_while_busy(monkeypatch):
+    """A slow event (e.g. waiting for its rules to compile): its duplicate shares the answer,
+    and a missing seq behind it still times out on schedule, so its late copy is stale."""
+    from app import session as S
+    sid = new_session()
+    orig = S.Session.process
+
+    async def slow(self, ev, arrived):
+        if ev["session_id"] == sid and ev["seq"] == 2:
+            await asyncio.sleep(1.0)
+        return await orig(self, ev, arrived)
+    monkeypatch.setattr(S.Session, "process", slow)
+
+    async def run():
+        from httpx import ASGITransport, AsyncClient
+        async with AsyncClient(transport=ASGITransport(app=main.app), base_url="http://t") as ac:
+            async def send(ev, delay=0):
+                await asyncio.sleep(delay)
+                r = await ac.post("/decide", json=ev)
+                return r.status_code, r.json()
+            e2 = transfer(sid, 2, ts(22, 5), 100)
+            e3 = transfer(sid, 3, ts(22, 6), 100)
+            e4 = transfer(sid, 4, ts(22, 7), 100)
+            r2, r2dup, r4, r3late = await asyncio.wait_for(asyncio.gather(
+                send(e2), send(e2, 0.1), send(e4, 0.15), send(e3, 0.7)), 5)
+            assert r2 == r2dup and r2[0] == 200 and r2[1]["balance_after"] == 99900
+            assert r3late == (409, {"error": "STALE_SEQ"})
+            assert r4[0] == 200 and r4[1]["balance_after"] == 99800
+    asyncio.run(run())
+
+
 def test_rush_hour_concurrency():
     sid = new_session(accounts=[{"account_id": "A-1", "customer_id": "C-1", "balance": 10000}])
 
