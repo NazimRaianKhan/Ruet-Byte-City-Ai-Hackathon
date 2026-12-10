@@ -18,19 +18,11 @@ from tests.llm_accuracy_lib import norm, same  # noqa: E402
 
 
 async def main():
-    if len(sys.argv) > 1:
-        prov, model = sys.argv[1].split(":", 1)
-        llm.POOL[:] = [llm.Model(prov, model)]
-        llm.POOL[0].rpm = 100
+    if len(sys.argv) > 1:          # e.g. groq:openai/gpt-oss-120b  (comma-separated list allowed)
+        llm.POOL[:] = [llm.Model(*x.strip().split(":", 1)) for x in sys.argv[1].split(",")]
     compiler._disk_cache.clear()
     t0 = time.time()
-    sem = asyncio.Semaphore(int(os.environ.get("PAR", "6")))
-
-    async def one(text):
-        async with sem:
-            return await compiler._compile_text(text)
-
-    results = await asyncio.gather(*[one(t) for t, _ in CASES])
+    results = await asyncio.gather(*compiler.compile_texts([t for t, _ in CASES]))
     ok = 0
     for (text, exp), got in zip(CASES, results):
         if exp is None:
@@ -43,6 +35,8 @@ async def main():
             print(f"[BAD] {text[:110]}\n      got: {json.dumps(got, ensure_ascii=False)[:400]}\n      exp: {json.dumps(exp, ensure_ascii=False)[:400]}")
         else:
             print(f"[ok ] {got.get('source')}  {text[:70]}")
+    fb = sum(1 for r in results if r and r.get("source") == "deterministic-fallback")
+    print(f"(answers that came from the deterministic fallback instead of an LLM: {fb})")
     print(f"\n{ok}/{len(CASES)} correct in {time.time() - t0:.1f}s")
 
 

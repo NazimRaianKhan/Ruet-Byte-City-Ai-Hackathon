@@ -18,7 +18,7 @@ import time
 from . import llm
 from .keywords import (AGE_BANDS, ALIASES, ALL_KEYWORDS, DECISIONS, ENTRY_MODES,
                        EVENT_TYPES, OPS, RAILS, REASONS, SEGMENTS, VERDICTS)
-from .prompt import FEW_SHOT, SYSTEM_PROMPT
+from .prompt import EXAMPLE_ANSWER, EXAMPLE_TEXTS, SYSTEM_PROMPT
 
 ENUM_STRINGS = set(AGE_BANDS) | set(ENTRY_MODES) | set(EVENT_TYPES) | set(RAILS) | set(SEGMENTS) | set(VERDICTS)
 CACHE_FILE = os.environ.get("COMPILE_CACHE_FILE", "")
@@ -130,6 +130,10 @@ def clean_condition(cond, text, nums, strs, depth=0):
         fact = "f." + fact[8:]          # model hesitated on a feature that does exist
     elif fact.startswith("unknown.") and fact[8:] in ALL_KEYWORDS:
         fact = fact[8:]
+    elif fact.startswith("unknown."):
+        same_tail = [k for k in ALL_KEYWORDS if k.endswith("." + fact[8:])]
+        if len(same_tail) == 1:
+            fact = same_tail[0]
     if fact not in ALL_KEYWORDS and not fact.startswith("unknown"):
         raise BadCompile(f"fact '{fact}' is not in the keyword table; use the exact keyword or 'unknown.<what>'")
     if op != "is_missing":
@@ -146,6 +150,52 @@ def clean_condition(cond, text, nums, strs, depth=0):
     return {"fact": fact, "op": op, "value": value}
 
 
+_WIN_RE = re.compile(r"^f\..*_(\d+)m(?:_inc)?$")
+
+
+def _leaves(c):
+    if "fact" in c:
+        yield c
+        return
+    for k in ("all", "any"):
+        for x in c.get(k, []):
+            yield from _leaves(x)
+    if "not" in c:
+        yield from _leaves(c["not"])
+
+
+def _bad_window(fact, nums):
+    m = _WIN_RE.match(fact)
+    return m is not None and int(m.group(1)) not in nums
+
+
+def _repair(when, text, nums, strs):
+    """Second opinion from the deterministic parser for leaves the model was unsure or wrong about:
+    an 'unknown.*' fact, or a feature whose window (e.g. _15m) the text never mentions."""
+    fb_leaves = None
+    for leaf in _leaves(when):
+        fact = leaf["fact"]
+        wrong_window = _bad_window(fact, nums)
+        if not (fact.startswith("unknown") or wrong_window):
+            continue
+        if fb_leaves is None:
+            try:
+                from .fallback_parser import parse_rule
+                fb = parse_rule(text)
+                fb_leaves = list(_leaves(clean_condition(fb["when"], text, nums, strs))) if fb else []
+            except Exception:
+                fb_leaves = []
+        key = json.dumps([leaf["op"], leaf["value"]])
+        cands = {l["fact"] for l in fb_leaves
+                 if json.dumps([l["op"], l["value"]]) == key and not l["fact"].startswith("unknown")
+                 and not _bad_window(l["fact"], nums)}
+        if len(cands) == 1:
+            leaf["fact"] = cands.pop()
+        elif wrong_window:
+            raise BadCompile(f"fact {fact} has a window the text never mentions; use the feature whose window "
+                             f"matches the text exactly, or unknown.<what> if none exists")
+
+
 def validate(raw, text):
     if type(raw) is not dict:
         raise BadCompile("output must be a JSON object")
@@ -154,6 +204,7 @@ def validate(raw, text):
     nums = _text_numbers(text)
     strs = _text_strings(text)
     when = clean_condition(raw["when"], text, nums, strs)
+    _repair(when, text, nums, strs)
     out = {"when": when,
            "decision": raw.get("decision"), "reason": raw.get("reason"),
            "freeze": raw.get("freeze") is True, "stop": raw.get("stop") is True}
@@ -169,7 +220,7 @@ def validate(raw, text):
 
 
 # ---------------------------------------------------------------- compile one text
-_text_tasks = {}       # rule text -> asyncio.Task
+_text_tasks = {}       # rule text -> asyncio.Future with its compiled rule
 _disk_cache = {}
 
 
@@ -195,51 +246,93 @@ def _save_disk_cache():
 _load_disk_cache()
 
 
-def build_messages(text, error=None, previous=None):
-    shots = []
-    for t, ans in FEW_SHOT:
-        shots.append(("user", f"RULE TEXT:\n{t}"))
-        shots.append(("assistant", json.dumps(ans, ensure_ascii=False)))
-    shots.append(("user", f"RULE TEXT:\n{text}"))
+BATCH_MAX = int(os.environ.get("COMPILE_BATCH_MAX", "4"))
+COMPILE_GIVE_UP_S = float(os.environ.get("COMPILE_GIVE_UP_S", "240"))
+
+
+def _numbered(texts):
+    return "RULE TEXTS:\n" + "\n".join(f"{i}. {t}" for i, t in enumerate(texts, 1))
+
+
+def build_messages(texts, error=None, previous=None):
+    """Chat turns: one worked example, then the numbered texts (plus the last mistakes on a retry)."""
+    msgs = [("user", _numbered(EXAMPLE_TEXTS)),
+            ("assistant", json.dumps(EXAMPLE_ANSWER, ensure_ascii=False)),
+            ("user", _numbered(texts))]
     if error:
-        shots.append(("assistant", previous or "{}"))
-        shots.append(("user", f"That output is invalid: {error}. Fix it and output the corrected JSON only."))
-    return shots
+        msgs.append(("assistant", previous or "{}"))
+        msgs.append(("user", f"That output is invalid: {error}. Output the corrected JSON for all "
+                             f"{len(texts)} rule(s) only."))
+    return msgs
 
 
-COMPILE_GIVE_UP_S = float(os.environ.get("COMPILE_GIVE_UP_S", "90"))
-
-
-async def _compile_text(text):
-    if text in _disk_cache:
-        return _disk_cache[text]
-    t0 = time.time()
-    error = previous = None
-    last_exc = None
-    bad_outputs = 0
-    while time.time() - t0 < COMPILE_GIVE_UP_S and bad_outputs < 3:
-        try:
-            raw_text, source = await llm.complete(SYSTEM_PROMPT, build_messages(text, error, previous))
-        except Exception as exc:          # every model busy / failing: back off, try again
-            last_exc = exc
-            print(f"[compile] providers failed ({exc}); retrying", flush=True)
-            await asyncio.sleep(2.0)
+def _items(raw, n):
+    """Model output -> list of n rule objects (None where one is missing)."""
+    rules = raw.get("rules") if type(raw) is dict else raw
+    if type(rules) is not list:
+        if n == 1 and type(raw) is dict and "when" in raw:
+            return [raw]
+        raise ValueError('output must be {"rules": [...]}')
+    by_n = {}
+    for pos, item in enumerate(rules):
+        if type(item) is not dict:
             continue
-        try:
-            raw = llm.parse_json(raw_text)
-            out = validate(raw, text)
-            out["source"] = f"{source} ({time.time() - t0:.1f}s)"
-            _disk_cache[text] = out
+        k = item.get("n")
+        by_n.setdefault(k if type(k) is int and 1 <= k <= n else pos + 1, item)
+    return [by_n.get(i) for i in range(1, n + 1)]
+
+
+async def _compile_group(texts, futs):
+    """Compile several texts with one LLM call; rules that come back invalid are retried with the error."""
+    t0 = time.time()
+    todo = list(range(len(texts)))
+    error = previous = None
+    bad_rounds = 0
+    try:
+        while todo and time.time() - t0 < COMPILE_GIVE_UP_S and bad_rounds < 3:
+            sub = [texts[i] for i in todo]
+            try:
+                raw_text, source = await llm.complete(SYSTEM_PROMPT, build_messages(sub, error, previous),
+                                                      max_out=700 + 350 * len(sub))
+            except Exception as exc:          # every model busy / failing: wait for one to free up
+                wait = min(30.0, max(2.0, llm.next_free_in()))
+                print(f"[compile] providers busy ({str(exc)[:160]}); retry in {wait:.0f}s", flush=True)
+                await asyncio.sleep(wait)
+                continue
+            try:
+                items = _items(llm.parse_json(raw_text), len(sub))
+            except ValueError as exc:
+                bad_rounds += 1
+                error, previous = str(exc), raw_text
+                print(f"[compile] unreadable output from {source}: {exc}", flush=True)
+                continue
+            still, errs, prev_items = [], [], []
+            for j, i in enumerate(todo):
+                try:
+                    if items[j] is None:
+                        raise BadCompile("this rule is missing from the output")
+                    out = validate(items[j], texts[i])
+                    out["source"] = f"{source} ({time.time() - t0:.1f}s)"
+                    _disk_cache[texts[i]] = out
+                    if not futs[i].done():
+                        futs[i].set_result(out)
+                except BadCompile as exc:
+                    still.append(i)
+                    errs.append(f"rule {len(still)}: {exc}")
+                    prev_items.append(dict(items[j] or {}, n=len(still)))
+                    print(f"[compile] invalid rule from {source}: {exc}", flush=True)
             _save_disk_cache()
-            return out
-        except (BadCompile, ValueError) as exc:
-            bad_outputs += 1
-            error, previous, last_exc = str(exc), raw_text, exc
-            print(f"[compile] invalid output from {source}: {exc}", flush=True)
-    fb = fallback_compile(text)
-    print(f"[compile] LLM FAILED for text: {text[:100]}... -> {last_exc}; fallback={'yes' if fb else 'no'}",
-          flush=True)
-    return fb
+            if still:
+                bad_rounds += 1
+                error = "; ".join(errs)
+                previous = json.dumps({"rules": prev_items}, ensure_ascii=False)
+            todo = still
+    finally:
+        for i in todo:
+            if not futs[i].done():
+                fb = fallback_compile(texts[i])
+                print(f"[compile] LLM gave up on: {texts[i][:90]}... fallback={'yes' if fb else 'no'}", flush=True)
+                futs[i].set_result(fb)
 
 
 _fallback_memo = {}
@@ -265,31 +358,40 @@ def fallback_compile(text):
         return None
 
 
-def compile_text(text):
-    task = _text_tasks.get(text)
-    if task is None or (task.done() and task.result() is None):
-        task = asyncio.ensure_future(_compile_text(text))
-        _text_tasks[text] = task
-    return task
+def compile_texts(texts):
+    """Start compiling every text that is not compiled or in flight yet. Returns one future per text."""
+    loop = asyncio.get_running_loop()
+    futs, new = [], []
+    for t in texts:
+        f = _text_tasks.get(t)
+        stale = f is not None and f.done() and (f.result() is None or
+                                                f.result().get("source") == "deterministic-fallback")
+        if f is None or stale:
+            f = loop.create_future()
+            if t in _disk_cache:
+                f.set_result(_disk_cache[t])
+            else:
+                new.append(t)
+            _text_tasks[t] = f
+        futs.append(f)
+    new = list(dict.fromkeys(new))
+    for k in range(0, len(new), BATCH_MAX):
+        chunk = new[k:k + BATCH_MAX]
+        asyncio.ensure_future(_compile_group(chunk, [_text_tasks[t] for t in chunk]))
+    return futs
 
 
 # ---------------------------------------------------------------- rulesets
 class RulesetHandle:
     def __init__(self, ruleset):
         self.default = dict(ruleset.get("default") or {"decision": "APPROVE", "reason": "NONE"})
-        self.metas = []
-        self.tasks = []
-        self.texts = []
-        for r in ruleset.get("rules") or []:
-            if type(r) is not dict:
-                continue
-            self.metas.append(r)
-            text = r.get("text")
-            self.texts.append(text)
-            if r.get("enabled") is True and isinstance(text, str):
-                self.tasks.append(compile_text(text))
-            else:
-                self.tasks.append(None)         # disabled: skipped completely
+        self.metas = [r for r in ruleset.get("rules") or [] if type(r) is dict]
+        self.texts = [r.get("text") for r in self.metas]
+        live = [t for r, t in zip(self.metas, self.texts) if r.get("enabled") is True and isinstance(t, str)]
+        futs = dict(zip(live, compile_texts(live)))
+        # disabled rules are skipped completely
+        self.tasks = [futs.get(t) if r.get("enabled") is True and isinstance(t, str) else None
+                      for r, t in zip(self.metas, self.texts)]
         self._final = None
 
     async def resolve(self, budget):

@@ -1,4 +1,6 @@
 # Render Blueprint - Night Watch (free web service, Docker)
+# autoDeploy is OFF on purpose: the rulebook forbids changing the deployment after
+# submission, so a later push (e.g. a README edit) must never trigger a redeploy.
 services:
   - type: web
     name: night-watch
@@ -7,13 +9,11 @@ services:
     region: singapore
     branch: feature/night-watch-engine
     healthCheckPath: /health
-    autoDeploy: true
+    autoDeploy: false
     envVars:
       - key: GEMINI_API_KEY
         sync: false
       - key: GROQ_API_KEY
         sync: false
-      - key: GEMINI_MODELS
-        value: gemini-3.5-flash,gemini-2.5-flash,gemini-3.5-flash-lite
-      - key: GROQ_MODELS
-        value: openai/gpt-oss-120b
+      - key: PYTHONUNBUFFERED
+        value: "1"

@@ -3,6 +3,7 @@
 GET  /health  -> {"status": "ok"}
 POST /decide  -> one event in, one decision out (Problem Statement 5, 7, 8).
 """
+import contextlib
 import json
 import os
 
@@ -78,11 +79,35 @@ async def root(request: Request):
     return JSONResponse({"service": "Night Watch rule engine", "endpoints": ["GET /health", "POST /decide"]})
 
 
+async def _keepalive():
+    """Free hosts (Render) sleep after ~15 idle minutes; ping our own public URL."""
+    import asyncio
+    import httpx
+    url = (os.environ.get("KEEPALIVE_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "").rstrip("/")
+    if not url:
+        return
+    async with httpx.AsyncClient(timeout=20) as c:
+        while True:
+            await asyncio.sleep(240)
+            try:
+                await c.get(url + "/health")
+            except Exception:
+                pass
+
+
+@contextlib.asynccontextmanager
+async def lifespan(app):
+    import asyncio
+    task = asyncio.ensure_future(_keepalive())
+    yield
+    task.cancel()
+
+
 app = Starlette(routes=[
     Route("/", root, methods=["GET", "HEAD"]),
     Route("/health", health, methods=["GET", "HEAD"]),
     Route("/decide", decide, methods=["POST"]),
-])
+], lifespan=lifespan)
 
 if __name__ == "__main__":
     import uvicorn

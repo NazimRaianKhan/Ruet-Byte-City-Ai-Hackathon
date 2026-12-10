@@ -19,6 +19,9 @@ def _protect_quotes(text):
         vals.append(m.group(1) if m.group(1) is not None else m.group(2))
         return Q.format(len(vals) - 1)
     text = re.sub(r'"([^"]*)"|“([^”]*)”', sub, text)
+    # a list of quoted values is one unit: keep group splitting out of it
+    text = re.sub(r"⟨\d+⟩(?:\s*,\s*(?:or\s+|and\s+)?⟨\d+⟩)+", lambda m: "[" + m.group(0) + "]", text)
+    text = re.sub(r",\s*ignoring\s+case", " ignoring case", text, flags=re.I)
     return text, vals
 
 
@@ -61,9 +64,9 @@ def _split_top(text, seps):
     pat = re.compile(seps, re.I)
     while i < len(text):
         c = text[i]
-        if c == "(":
+        if c in "([":
             depth += 1
-        elif c == ")":
+        elif c in ")]":
             depth -= 1
         elif depth == 0:
             m = pat.match(text, i)
@@ -177,7 +180,7 @@ def _op_value(s, vals):
     """Return (op, value, rest_of_phrase)."""
     rules = [
         (r"\bis missing or null\b", "is_missing", None),
-        (r"\bcontains any of (?:these|the following)(?:, ignoring case)?:?\s*(.*)$", "contains_any", "list"),
+        (r"\bcontains any of (?:these|the following)(?:,?\s*ignoring case)?:?\s*(.*)$", "contains_any", "list"),
         (r"\b(?:is|are|was) none of(?: these| the following)?:?\s*(.*)$", "not_in", "list"),
         (r"\b(?:is|are|was) one of(?: these| the following)?:?\s*(.*)$", "in", "list"),
         (r"\b(?:is|was) not equal to\s+(.*)$", "neq", "scalar"),
