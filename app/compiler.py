@@ -114,7 +114,8 @@ def clean_condition(cond, text, nums, strs, depth=0):
         k = next(iter(keys))
         if type(cond[k]) is not list:
             raise BadCompile(f"'{k}' must be a list")
-        return {k: [clean_condition(c, text, nums, strs, depth + 1) for c in cond[k]]}
+        items = [clean_condition(c, text, nums, strs, depth + 1) for c in cond[k]]
+        return items[0] if len(items) == 1 else {k: items}      # all[X] and any[X] both mean X
     if keys == {"not"}:
         return {"not": clean_condition(cond["not"], text, nums, strs, depth + 1)}
     if "fact" not in cond or "op" not in cond:
