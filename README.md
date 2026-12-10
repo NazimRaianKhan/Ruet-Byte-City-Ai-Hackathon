@@ -21,7 +21,6 @@ replaces in the middle of the night.
 
 **Team ID:**  
 **Deployed base URL:**  
-**Submitted commit:**  
 
 ---
 
@@ -260,8 +259,9 @@ python tests/fallback_accuracy.py                            # deterministic par
 * `tests/llm_cases.py` — 35 rule texts in the desk's style with new wording and traps (undefined
   windows, near-duplicate features, `not` scope, empty lists, typed values, Bangla text).
 
-Results at submission: Night 0 replay 7/7 deliveries exact; engine tests all pass; LLM compiler 33–35/35;
-deterministic parser 36/37.
+Results at submission: Night 0 replay 7/7 deliveries exact (locally and in the Docker image); engine
+tests all pass; rule compiler 33/35 exact with the Groq models alone (one of the two misses behaves
+identically); deterministic parser 35/35.
 
 ## 9. Deployment
 
