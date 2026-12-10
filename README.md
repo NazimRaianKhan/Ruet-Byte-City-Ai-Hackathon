@@ -202,8 +202,8 @@ The compiler (`app/compiler.py`) works in layers:
 
 | Topic | Decision |
 |-------|----------|
-| Several rules match | The strictest decision wins (`DECLINE > HOLD > APPROVE`). `reason_codes` are the reasons of all matched rules in evaluation order, de-duplicated, with `NONE` dropped unless it is the only one. If no rule matches, the ruleset `default` is used. |
-| Duplicate detection | Payloads are compared without `received_at` (network metadata that no rule or pipeline step uses). |
+| Several rules match | Organisers' clarification: the strictest decision wins (`DECLINE > HOLD > APPROVE`), and `reason_codes` come only from the matched rules whose decision is the winning one, in evaluation order. Our own assumption on top: a reason repeated by two such rules is listed once, and `NONE` is dropped unless it is the only one. `matched_rules` still lists every matched rule. If no rule matches, the ruleset `default` is used. |
+| Duplicate detection | Organisers' clarification: a duplicate has the same `session_id`, `seq` and payload, except that `received_at` may differ. Payloads are therefore compared without `received_at`. |
 | Gap timeout | Measured from the arrival of the earliest held event; all missing `seq`s below the lowest held event are given up together, so held requests never come near the 8 s limit. |
 | `received_at` earlier than `ts` | Rejected as `INVALID_FIELD` (the statement says it is never earlier). |
 | Compilation failure | Never answered with `422`; best available compilation (LLM, else deterministic parser) is used. |

@@ -235,10 +235,12 @@ class Session:
                 facts[n] = None if v is MISSING else v
 
         if matched:
+            # strictest decision wins (DECLINE > HOLD > APPROVE); reason_codes come only from the
+            # matched rules with that winning decision (organisers' clarification), in evaluation order
             decision = max((r.decision for r in matched), key=lambda d: SEVERITY[d])
             reasons = []
             for r in matched:
-                if r.reason != "NONE" and r.reason not in reasons:
+                if r.decision == decision and r.reason != "NONE" and r.reason not in reasons:
                     reasons.append(r.reason)
             reasons = reasons or ["NONE"]
         else:

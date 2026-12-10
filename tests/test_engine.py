@@ -249,8 +249,19 @@ def test_multiple_matches_strictest_wins_and_reasons():
     sid = new_session(rules)
     s, b = post(transfer(sid, 2, ts(22, 1), 100))
     assert b["matched_rules"] == ["R-A", "R-B", "R-C"]
-    assert b["decision"] == "DECLINE" and b["reason_codes"] == ["ACCOUNT_TAKEOVER", "MULE_ACTIVITY"]
+    # organisers' clarification: reasons only from matched rules with the winning decision
+    assert b["decision"] == "DECLINE" and b["reason_codes"] == ["MULE_ACTIVITY"]
     assert b["actions"] == []
+
+    rules = [
+        rule("R-1", OUT("DECLINE", "CARD_TESTING", when=LEAF("event.amount", "gt", 10)), priority=50),
+        rule("R-2", OUT("HOLD", "MULE_ACTIVITY", when=LEAF("event.amount", "gt", 10)), priority=10),
+        rule("R-3", OUT("DECLINE", "ACCOUNT_TAKEOVER", when=LEAF("event.amount", "gt", 10)), priority=20),
+    ]
+    sid = new_session(rules)
+    s, b = post(transfer(sid, 2, ts(22, 1), 100))
+    assert b["matched_rules"] == ["R-2", "R-3", "R-1"]
+    assert b["decision"] == "DECLINE" and b["reason_codes"] == ["ACCOUNT_TAKEOVER", "CARD_TESTING"]
 
 
 def test_default_used_when_nothing_matches():
