@@ -290,12 +290,14 @@ async def _compile_group(texts, futs):
     error = previous = None
     bad_rounds = 0
     try:
-        while todo and time.time() - t0 < COMPILE_GIVE_UP_S and bad_rounds < 3:
+        while todo and llm.alive() and time.time() - t0 < COMPILE_GIVE_UP_S and bad_rounds < 3:
             sub = [texts[i] for i in todo]
             try:
                 raw_text, source = await llm.complete(SYSTEM_PROMPT, build_messages(sub, error, previous),
                                                       max_out=700 + 350 * len(sub))
             except Exception as exc:          # every model busy / failing: wait for one to free up
+                if not llm.alive():           # every key/model rejected: use the deterministic parser now
+                    break
                 wait = min(30.0, max(2.0, llm.next_free_in()))
                 print(f"[compile] providers busy ({str(exc)[:160]}); retry in {wait:.0f}s", flush=True)
                 await asyncio.sleep(wait)
@@ -399,7 +401,7 @@ class RulesetHandle:
         if self._final is not None:
             return self._final
         live = [t for t in self.tasks if t is not None and not t.done()]
-        if live:
+        if live and budget > 0:
             await asyncio.wait(live, timeout=budget)
         rules = []
         complete = True

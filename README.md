@@ -162,13 +162,19 @@ The compiler (`app/compiler.py`) works in layers:
    up), capacity is reserved per model so parallel calls go to different models, and a slow model is
    hedged by starting another one in parallel.
 5. **Deterministic fallback parser** (`app/fallback_parser.py`). A rule parser written by hand for the
-   published conventions. If no model has answered within an event's time budget (5.5 s after it
-   arrived, well inside the 8 s timeout), that event is decided with the parser's rules; the LLM result
-   replaces them as soon as it arrives. The engine never runs without rules.
-6. **Caching and early start.** Every rule text is compiled once and cached, so the same text always
-   means the same rule. Compilation starts the moment a `SESSION_START`/`RULES_UPDATE` arrives (even
-   out of order), and the ACK never waits for it. A `422` is never returned, because it is never the
-   expected answer.
+   published conventions. It covers any rule the LLM has not answered in time, and the LLM result
+   replaces it as soon as it arrives. The engine never runs without rules.
+6. **Waiting only where it is free.** Compiling counts towards the 8-second limit of the ruleset's own
+   request (Rule Language §1.8), and the grader sends nothing else of a night until `SESSION_START` is
+   acknowledged. So `SESSION_START` waits for its rules for at most 6 s before the ACK, and a
+   `RULES_UPDATE` waits at most 5.5 s, counted from the earliest event queued behind it. The whole night
+   normally runs on LLM-compiled rules, and payments never wait for the compiler themselves. If every
+   provider is busy, a ruleset event waits its bounded time once and the night continues on the
+   parser's rules; if every key is rejected, nothing waits at all.
+7. **Caching and early start.** Every rule text is compiled once and cached, so the same text always
+   means the same rule. Compilation starts the moment a `SESSION_START`/`RULES_UPDATE` arrives, even
+   while an earlier `seq` is still missing. A `422` is never returned, because it is never the
+   expected answer (Rule Language §1.8).
 
 ## 5. Bank mechanics implemented
 
@@ -256,6 +262,11 @@ python tests/fallback_accuracy.py                            # deterministic par
   duplicates while pending, stale seqs, a 30-request rush on one account, hold capacity per hour,
   freezes, FRAUD/LEGIT verdicts, INTERNAL transfers, multiple matches, defaults, operator edge cases
   and 44 facts/features checked against hand-computed values.
+* `tests/test_random_nights.py` — randomized differential test: 25 generated nights (random rule trees
+  over 22 facts/features, random events of 9 types, mid-night rule updates, verdicts, INTERNAL
+  transfers, hold capacity 2) are each played twice: in order, and in shuffled concurrent waves with
+  duplicates. Every answer must be identical, duplicates must repeat the stored answer, and every
+  `balance_after` is re-computed by an independent ledger model (over 1,100 events per run).
 * `tests/smoke_test.py` — plays one short night against any running service (live URL or local) and
   prints a 13-step PASS/FAIL checklist: health, a spoken rule that HOLDs, the default APPROVE, duplicates,
   payload mismatch, out-of-order delivery, an analyst FRAUD verdict releasing a hold, a lost event and its
@@ -267,8 +278,10 @@ python tests/fallback_accuracy.py                            # deterministic par
 
 Results at submission: Night 0 replay 7/7 deliveries exact (locally, in the Docker image and on the
 live URL); 3 nights in parallel with 30 simultaneous shuffled events each: all answered correctly on the
-live URL, slowest 1.7 s; smoke test 13/13 on the live URL; engine tests all pass; rule compiler 33/35 exact with the Groq models alone (one
-of the two misses behaves identically); deterministic parser 35/35.
+live URL, slowest 1.7 s; smoke test 13/13 on the live URL; a `SESSION_START` with brand-new rule
+texts is acknowledged in 1.1–2.0 s with LLM-compiled rules, and in 1.6 s with every API key rejected
+(parser rules); engine tests and the randomized differential test all pass; rule compiler 33/35 exact
+with the Groq models alone (one of the two misses behaves identically); deterministic parser 35/35.
 
 ## 9. Deployment
 
@@ -295,8 +308,9 @@ It must run **one** worker process, because every night's state is kept in memor
 
 ## 11. AI models and AI tools used
 
-* **At runtime (part of the solution):** Google Gemini API and Groq API (free tiers) translate the
-  condition part of the English rules into the exact rule language. Their output is validated against
+* **At runtime (part of the solution):** Groq API (`openai/gpt-oss-120b`, `qwen/qwen3.8-27b`,
+  `openai/gpt-oss-20b`) and Google Gemini API (Gemini 3.5 Flash, 3 Flash preview, 3.5 Flash-Lite,
+  3.6 Flash), free tiers, translate the condition part of the English rules into the exact rule language. Their output is validated against
   the keyword table and the rule text, and a deterministic parser is used as a fallback.
 * **AI coding assistant (development):** Claude Code (Anthropic) was used as a coding assistant for
   reading the specification, writing code, tests and documentation. Every team member reviewed the

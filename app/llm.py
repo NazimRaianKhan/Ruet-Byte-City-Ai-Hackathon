@@ -21,7 +21,7 @@ DEFAULT_POOL = ("groq:openai/gpt-oss-120b,gemini:gemini-3.5-flash,groq:qwen/qwen
                 "gemini:gemini-3-flash-preview,gemini:gemini-3.5-flash-lite,gemini:gemini-3.6-flash,"
                 "groq:openai/gpt-oss-20b")
 POOL_SPEC = os.environ.get("LLM_POOL", DEFAULT_POOL)
-HEDGE_S = float(os.environ.get("LLM_HEDGE_S", "6"))
+HEDGE_S = float(os.environ.get("LLM_HEDGE_S", "4"))
 REQUEST_TIMEOUT_S = float(os.environ.get("LLM_TIMEOUT_S", "25"))
 GEMINI_RPM = int(os.environ.get("GEMINI_RPM", "5"))
 GROQ_RPM = int(os.environ.get("GROQ_RPM", "1"))       # Groq free tier: 8000 tokens/min per model
@@ -154,6 +154,11 @@ def _pick(exclude):
     return None
 
 
+def alive():
+    """True while at least one model can still answer (not disabled by a bad key or model name)."""
+    return any(not m.disabled for m in POOL)
+
+
 def next_free_in():
     """Seconds until some model has capacity again (for callers that must wait)."""
     now = time.monotonic()
@@ -179,8 +184,9 @@ async def _call(m, system, messages, max_out):
         m.cooldown_until = time.monotonic() + 10
         raise
     except RuntimeError as exc:
-        if "HTTP 404" in str(exc) or "HTTP 400" in str(exc) and "API key" in str(exc):
-            m.disabled = True
+        msg = str(exc)
+        if "HTTP 404" in msg or "HTTP 401" in msg or "HTTP 403" in msg or ("HTTP 400" in msg and "API key" in msg):
+            m.disabled = True                       # wrong model name or rejected key: stop asking it
         raise
 
 

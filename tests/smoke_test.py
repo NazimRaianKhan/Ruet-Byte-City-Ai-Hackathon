@@ -129,4 +129,5 @@ async def main():
     return 0 if all(results) else 1
 
 
-sys.exit(asyncio.run(main()))
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))
